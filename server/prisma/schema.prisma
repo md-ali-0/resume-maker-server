@@ -1,0 +1,725 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  ADMIN
+  EDITOR // New role
+  AUTHOR // New role
+  USER // Renamed from READER to USER for general users
+}
+
+enum PostStatus {
+  DRAFT
+  PUBLISHED
+  SCHEDULED
+}
+
+enum StorageProvider {
+  LOCAL
+  S3
+  CLOUDINARY
+}
+
+model User {
+  id                    String                 @id @default(uuid())
+  email                 String                 @unique
+  password              String? // Nullable for OAuth users
+  name                  String?
+  avatarId              String?                @unique // Foreign key to File, must be unique for 1-1 relation
+  avatar                File?                  @relation("UserAvatar", fields: [avatarId], references: [id])
+  role                  Role                   @default(USER)
+  googleId              String?                @unique // For Google OAuth
+  failedLoginAttempts   Int                    @default(0)
+  lockUntil             DateTime? // For account lockout
+  createdAt             DateTime               @default(now())
+  updatedAt             DateTime               @updatedAt
+  deletedAt             DateTime? // For soft delete
+  posts                 Post[]
+  comments              Comment[]
+  likes                 Like[]
+  bookmarks             Bookmark[]
+  userPermissions       UserPermission[]
+  auditLogs             AuditLog[]             @relation("UserAuditLogs")
+  uploadedFiles         File[]                 @relation("UserUploadedFiles")
+  // Resume Builder relationships
+  resumes               Resume[]
+  resumeLikes           ResumeLike[]
+  resumeBookmarks       ResumeBookmark[]
+  resumeComments        ResumeComment[]
+  resumeDownloads       ResumeDownload[]
+  jobApplications       JobApplication[]
+  jobAlerts             JobAlert[]
+  interviewQuestions    InterviewQuestion[]
+  interviewPreparations InterviewPreparation[]
+
+  @@map("users")
+}
+
+model Permission {
+  id              String           @id @default(uuid())
+  name            String           @unique // e.g., "user:read", "user:create", "post:delete"
+  description     String?
+  userPermissions UserPermission[]
+
+  @@map("permissions")
+}
+
+model UserPermission {
+  userId       String
+  permissionId String
+  user         User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  permission   Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+
+  @@id([userId, permissionId])
+  @@map("user_permissions")
+}
+
+model Post {
+  id              String     @id @default(uuid())
+  title           String
+  slug            String     @unique // SEO-friendly URL slug
+  content         String
+  status          PostStatus @default(DRAFT) // Draft, Published, Scheduled
+  publishedAt     DateTime? // For scheduled posts
+  views           Int        @default(0) // View count
+  authorId        String
+  author          User       @relation(fields: [authorId], references: [id], onDelete: Cascade)
+  categoryId      String?
+  category        Category?  @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  seriesId        String?
+  series          Series?    @relation(fields: [seriesId], references: [id], onDelete: SetNull)
+  featuredImageId String?
+  featuredImage   File?      @relation(fields: [featuredImageId], references: [id], onDelete: SetNull)
+  metaTitle       String?    @map("meta_title") // Advanced SEO
+  metaDescription String?    @map("meta_description") // Advanced SEO
+  canonicalUrl    String?    @map("canonical_url") // Advanced SEO
+  createdAt       DateTime   @default(now())
+  updatedAt       DateTime   @updatedAt
+  deletedAt       DateTime? // For soft delete
+  comments        Comment[]
+  likes           Like[]
+  bookmarks       Bookmark[]
+  tags            PostTag[] // Many-to-many relation with Tag
+  auditLogs       AuditLog[] @relation("PostAuditLogs")
+
+  @@map("posts")
+}
+
+model Category {
+  id          String   @id @default(uuid())
+  name        String   @unique
+  slug        String   @unique
+  posts       Post[]
+  thumbnailId String?  @unique // Foreign key to File for thumbnail
+  thumbnail   File?    @relation("CategoryThumbnail", fields: [thumbnailId], references: [id])
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@map("categories")
+}
+
+model Tag {
+  id        String      @id @default(uuid())
+  name      String      @unique
+  slug      String      @unique
+  posts     PostTag[] // Many-to-many relation with Post
+  resumes   ResumeTag[] // Many-to-many relation with Resume
+  imageId   String?     @unique // Foreign key to File for tag image
+  image     File?       @relation("TagImage", fields: [imageId], references: [id])
+  createdAt DateTime    @default(now())
+  updatedAt DateTime    @updatedAt
+
+  @@map("tags")
+}
+
+// Join table for Many-to-Many relationship between Post and Tag
+model PostTag {
+  postId String
+  tagId  String
+  post   Post   @relation(fields: [postId], references: [id], onDelete: Cascade)
+  tag    Tag    @relation(fields: [tagId], references: [id], onDelete: Cascade)
+
+  @@id([postId, tagId])
+  @@map("post_tags")
+}
+
+model Series {
+  id          String   @id @default(uuid())
+  name        String   @unique
+  slug        String   @unique
+  description String?
+  posts       Post[]
+  imageId     String?  @unique // Foreign key to File for series image
+  image       File?    @relation("SeriesImage", fields: [imageId], references: [id])
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@map("series")
+}
+
+model Comment {
+  id              String     @id @default(uuid())
+  content         String
+  authorId        String
+  author          User       @relation(fields: [authorId], references: [id], onDelete: Cascade)
+  postId          String
+  post            Post       @relation(fields: [postId], references: [id], onDelete: Cascade)
+  parentCommentId String? // For nested replies
+  parentComment   Comment?   @relation("CommentReplies", fields: [parentCommentId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  replies         Comment[]  @relation("CommentReplies")
+  createdAt       DateTime   @default(now())
+  updatedAt       DateTime   @updatedAt
+  deletedAt       DateTime? // Soft delete for comments
+  auditLogs       AuditLog[]
+
+  @@map("comments")
+}
+
+model Like {
+  id        String   @id @default(uuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  postId    String
+  post      Post     @relation(fields: [postId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now())
+
+  @@unique([userId, postId]) // A user can only like a post once
+  @@map("likes")
+}
+
+model Bookmark {
+  id        String   @id @default(uuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  postId    String
+  post      Post     @relation(fields: [postId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now())
+
+  @@unique([userId, postId]) // A user can only bookmark a post once
+  @@map("bookmarks")
+}
+
+model AuditLog {
+  id         String   @id @default(uuid())
+  entityType String // e.g., "User", "Post", "File", "Comment", "Category", "Tag", "Series"
+  entityId   String // ID of the entity that was changed
+  action     String // e.g., "CREATE", "UPDATE", "DELETE", "LOGIN", "FILE_UPLOAD"
+  oldValue   Json? // Previous state of the entity
+  newValue   Json? // New state of the entity
+  changedBy  String? // ID of the user who made the change
+  ipAddress  String?
+  userAgent  String?
+  timestamp  DateTime @default(now())
+
+  // Optional relations to the entities, if you want to link directly
+  userId String? @map("user_id")
+  user   User?   @relation("UserAuditLogs", fields: [userId], references: [id])
+
+  postId String? @map("post_id")
+  post   Post?   @relation("PostAuditLogs", fields: [postId], references: [id])
+
+  fileId String? @map("file_id")
+  file   File?   @relation(fields: [fileId], references: [id])
+
+  commentId String?  @map("comment_id")
+  comment   Comment? @relation(fields: [commentId], references: [id])
+
+  @@index([entityType, entityId])
+  @@index([changedBy])
+  @@map("audit_logs")
+}
+
+model File {
+  id                String          @id @default(uuid())
+  filename          String
+  mimeType          String
+  size              Int // in bytes
+  url               String // URL to access the file
+  path              String?
+  provider          StorageProvider
+  uploadedById      String?
+  avatarUser        User?           @relation("UserAvatar")
+  uploadedBy        User?           @relation("UserUploadedFiles", fields: [uploadedById], references: [id])
+  categoryThumbnail Category?       @relation("CategoryThumbnail")
+  tagImage          Tag?            @relation("TagImage")
+  seriesImage       Series?         @relation("SeriesImage")
+  createdAt         DateTime        @default(now())
+  updatedAt         DateTime        @updatedAt
+  auditLogs         AuditLog[]
+  posts             Post[] // Link files to posts as featured images
+  deletedAt         DateTime?       @db.Timestamp(6)
+
+  @@map("files")
+}
+
+model PasswordReset {
+  id        String    @id @default(uuid())
+  email     String
+  token     String    @unique
+  otp       String    @unique
+  type      ResetType
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+
+  @@index([email])
+  @@index([token])
+  @@index([otp])
+  @@map("password_resets")
+}
+
+enum ResetType {
+  LINK
+  OTP
+  BOTH
+}
+
+// Resume Builder Models
+
+enum ResumeStatus {
+  DRAFT
+  PUBLISHED
+  ARCHIVED
+}
+
+enum SectionType {
+  HEADER
+  SUMMARY
+  EXPERIENCE
+  EDUCATION
+  SKILLS
+  PROJECTS
+  CERTIFICATIONS
+  LANGUAGES
+  INTERESTS
+  REFERENCES
+}
+
+enum Visibility {
+  PUBLIC
+  PRIVATE
+  UNLISTED
+}
+
+model Resume {
+  id              String           @id @default(uuid())
+  title           String
+  slug            String           @unique
+  description     String?
+  userId          String
+  user            User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  templateId      String?
+  template        ResumeTemplate?  @relation(fields: [templateId], references: [id])
+  status          ResumeStatus     @default(DRAFT)
+  visibility      Visibility       @default(PUBLIC)
+  isFeatured      Boolean          @default(false)
+  views           Int              @default(0)
+  sections        ResumeSection[]
+  tags            ResumeTag[]
+  likes           ResumeLike[]
+  bookmarks       ResumeBookmark[]
+  comments        ResumeComment[]
+  downloads       ResumeDownload[]
+  jobApplications JobApplication[]
+  seoTitle        String?
+  seoDescription  String?
+  publishedAt     DateTime?
+  createdAt       DateTime         @default(now())
+  updatedAt       DateTime         @updatedAt
+  deletedAt       DateTime?
+
+  @@map("resumes")
+}
+
+model ResumeTemplate {
+  id          String   @id @default(uuid())
+  name        String   @unique
+  description String?
+  thumbnail   String?
+  isActive    Boolean  @default(true)
+  isPremium   Boolean  @default(false)
+  price       Float?   @default(0)
+  category    String?
+  resumes     Resume[]
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@map("resume_templates")
+}
+
+model ResumeSection {
+  id             String                @id @default(uuid())
+  resumeId       String
+  resume         Resume                @relation(fields: [resumeId], references: [id], onDelete: Cascade)
+  type           SectionType
+  title          String?
+  content        String?
+  order          Int
+  isHidden       Boolean               @default(false)
+  data           Json? // Flexible data structure for different section types
+  experiences    ResumeExperience[]
+  educations     ResumeEducation[]
+  skills         ResumeSectionSkill[]
+  projects       ResumeProject[]
+  certifications ResumeCertification[]
+  languages      ResumeLanguage[]
+  createdAt      DateTime              @default(now())
+  updatedAt      DateTime              @updatedAt
+
+  @@map("resume_sections")
+}
+
+model ResumeExperience {
+  id          String        @id @default(uuid())
+  sectionId   String
+  section     ResumeSection @relation(fields: [sectionId], references: [id], onDelete: Cascade)
+  company     String
+  position    String
+  startDate   DateTime
+  endDate     DateTime?
+  isCurrent   Boolean       @default(false)
+  description String?
+  location    String?
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+
+  @@map("resume_experiences")
+}
+
+model ResumeEducation {
+  id           String        @id @default(uuid())
+  sectionId    String
+  section      ResumeSection @relation(fields: [sectionId], references: [id], onDelete: Cascade)
+  institution  String
+  degree       String
+  fieldOfStudy String?
+  startDate    DateTime
+  endDate      DateTime?
+  isCurrent    Boolean       @default(false)
+  description  String?
+  gpa          Float?
+  createdAt    DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
+
+  @@map("resume_educations")
+}
+
+model ResumeSkill {
+  id            String               @id @default(uuid())
+  name          String               @unique
+  category      String?
+  isFeatured    Boolean              @default(false)
+  sectionSkills ResumeSectionSkill[]
+  createdAt     DateTime             @default(now())
+  updatedAt     DateTime             @updatedAt
+
+  @@map("resume_skills")
+}
+
+model ResumeSectionSkill {
+  id        String        @id @default(uuid())
+  sectionId String
+  skillId   String
+  level     Int? // 1-5 scale or proficiency percentage
+  section   ResumeSection @relation(fields: [sectionId], references: [id], onDelete: Cascade)
+  skill     ResumeSkill   @relation(fields: [skillId], references: [id], onDelete: Cascade)
+  order     Int
+
+  @@unique([sectionId, skillId])
+  @@map("resume_section_skills")
+}
+
+model ResumeProject {
+  id          String        @id @default(uuid())
+  sectionId   String
+  section     ResumeSection @relation(fields: [sectionId], references: [id], onDelete: Cascade)
+  name        String
+  description String?
+  url         String?
+  startDate   DateTime?
+  endDate     DateTime?
+  isOngoing   Boolean       @default(false)
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+
+  @@map("resume_projects")
+}
+
+model ResumeCertification {
+  id           String        @id @default(uuid())
+  sectionId    String
+  section      ResumeSection @relation(fields: [sectionId], references: [id], onDelete: Cascade)
+  name         String
+  issuer       String
+  issueDate    DateTime?
+  expiryDate   DateTime?
+  credentialId String?
+  url          String?
+  createdAt    DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
+
+  @@map("resume_certifications")
+}
+
+model ResumeLanguage {
+  id        String        @id @default(uuid())
+  sectionId String
+  section   ResumeSection @relation(fields: [sectionId], references: [id], onDelete: Cascade)
+  name      String
+  level     String? // Beginner, Intermediate, Advanced, Native
+  createdAt DateTime      @default(now())
+  updatedAt DateTime      @updatedAt
+
+  @@map("resume_languages")
+}
+
+// Join table for Many-to-Many relationship between Resume and Tag
+model ResumeTag {
+  resumeId String
+  tagId    String
+  resume   Resume @relation(fields: [resumeId], references: [id], onDelete: Cascade)
+  tag      Tag    @relation(fields: [tagId], references: [id], onDelete: Cascade)
+
+  @@id([resumeId, tagId])
+  @@map("resume_tags")
+}
+
+model ResumeLike {
+  id        String   @id @default(uuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  resumeId  String
+  resume    Resume   @relation(fields: [resumeId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now())
+
+  @@unique([userId, resumeId])
+  @@map("resume_likes")
+}
+
+model ResumeBookmark {
+  id        String   @id @default(uuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  resumeId  String
+  resume    Resume   @relation(fields: [resumeId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now())
+
+  @@unique([userId, resumeId])
+  @@map("resume_bookmarks")
+}
+
+model ResumeComment {
+  id              String          @id @default(uuid())
+  content         String
+  userId          String
+  user            User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  resumeId        String
+  resume          Resume          @relation(fields: [resumeId], references: [id], onDelete: Cascade)
+  parentCommentId String? // For nested replies
+  parentComment   ResumeComment?  @relation("ResumeCommentReplies", fields: [parentCommentId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  replies         ResumeComment[] @relation("ResumeCommentReplies")
+  createdAt       DateTime        @default(now())
+  updatedAt       DateTime        @updatedAt
+  deletedAt       DateTime?
+
+  @@map("resume_comments")
+}
+
+model ResumeDownload {
+  id        String   @id @default(uuid())
+  userId    String?
+  user      User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+  resumeId  String
+  resume    Resume   @relation(fields: [resumeId], references: [id], onDelete: Cascade)
+  ipAddress String?
+  userAgent String?
+  createdAt DateTime @default(now())
+
+  @@map("resume_downloads")
+}
+
+// Job Preparation Models
+
+enum JobApplicationStatus {
+  DRAFT
+  APPLIED
+  INTERVIEWING
+  OFFERED
+  ACCEPTED
+  REJECTED
+  WITHDRAWN
+}
+
+model JobApplication {
+  id              String                   @id @default(uuid())
+  userId          String
+  user            User                     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  resumeId        String?
+  resume          Resume?                  @relation(fields: [resumeId], references: [id])
+  company         String
+  position        String
+  jobDescription  String?
+  jobUrl          String?
+  applicationDate DateTime?
+  status          JobApplicationStatus     @default(DRAFT)
+  notes           String?
+  documents       JobApplicationDocument[]
+  contacts        JobApplicationContact[]
+  createdAt       DateTime                 @default(now())
+  updatedAt       DateTime                 @updatedAt
+  deletedAt       DateTime?
+
+  @@map("job_applications")
+}
+
+model JobApplicationDocument {
+  id            String         @id @default(uuid())
+  applicationId String
+  application   JobApplication @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+  name          String
+  url           String
+  type          String // Resume, Cover Letter, etc.
+  uploadedAt    DateTime       @default(now())
+
+  @@map("job_application_documents")
+}
+
+model JobApplicationContact {
+  id            String         @id @default(uuid())
+  applicationId String
+  application   JobApplication @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+  name          String
+  email         String?
+  phone         String?
+  role          String? // Recruiter, Hiring Manager, etc.
+  notes         String?
+  createdAt     DateTime       @default(now())
+  updatedAt     DateTime       @updatedAt
+
+  @@map("job_application_contacts")
+}
+
+model JobAlert {
+  id          String    @id @default(uuid())
+  userId      String
+  user        User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  title       String
+  keywords    String // Comma-separated keywords
+  location    String?
+  jobType     String? // Full-time, Part-time, Contract, etc.
+  salaryRange String?
+  isActive    Boolean   @default(true)
+  lastSentAt  DateTime?
+  frequency   String    @default("WEEKLY") // DAILY, WEEKLY, MONTHLY
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  @@map("job_alerts")
+}
+
+model InterviewQuestion {
+  id            String                  @id @default(uuid())
+  userId        String
+  user          User                    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  question      String
+  category      String? // Technical, Behavioral, etc.
+  difficulty    String? // Easy, Medium, Hard
+  answer        String?
+  isPublic      Boolean                 @default(false)
+  prepQuestions InterviewPrepQuestion[]
+  createdAt     DateTime                @default(now())
+  updatedAt     DateTime                @updatedAt
+
+  @@map("interview_questions")
+}
+
+model InterviewPreparation {
+  id          String                  @id @default(uuid())
+  userId      String
+  user        User                    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  title       String
+  company     String?
+  position    String?
+  notes       String?
+  questions   InterviewPrepQuestion[]
+  scheduledAt DateTime?
+  completedAt DateTime?
+  createdAt   DateTime                @default(now())
+  updatedAt   DateTime                @updatedAt
+
+  @@map("interview_preparations")
+}
+
+model InterviewPrepQuestion {
+  id             String               @id @default(uuid())
+  preparationId  String
+  preparation    InterviewPreparation @relation(fields: [preparationId], references: [id], onDelete: Cascade)
+  questionId     String?
+  question       InterviewQuestion?   @relation(fields: [questionId], references: [id])
+  customQuestion String?
+  answer         String?
+  order          Int
+  createdAt      DateTime             @default(now())
+  updatedAt      DateTime             @updatedAt
+
+  @@map("interview_prep_questions")
+}
+
+// Update User model to include relationship with resumes
+
+model Newsletter {
+  id             String    @id @default(uuid())
+  email          String    @unique
+  firstName      String?
+  lastName       String?
+  isActive       Boolean   @default(true)
+  subscribedAt   DateTime  @default(now())
+  unsubscribedAt DateTime?
+  ipAddress      String?
+  userAgent      String?
+  source         String? // e.g., "website", "api", "admin"
+  preferences    Json? // Store user preferences for newsletter types
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  @@index([email])
+  @@index([isActive])
+  @@map("newsletters")
+}
+
+model Contact {
+  id         String    @id @default(uuid())
+  name       String
+  email      String
+  subject    String
+  message    String
+  phone      String?
+  company    String?
+  category   String? // e.g., "general", "support", "sales", "feedback"
+  priority   String    @default("normal") // "low", "normal", "high", "urgent"
+  status     String    @default("new") // "new", "read", "replied", "closed"
+  ipAddress  String?
+  userAgent  String?
+  source     String? // e.g., "website", "api", "mobile"
+  adminNotes String? // Internal notes for admin
+  repliedAt  DateTime?
+  repliedBy  String? // Admin user ID who replied
+  createdAt  DateTime  @default(now())
+  updatedAt  DateTime  @updatedAt
+
+  @@index([email])
+  @@index([status])
+  @@index([priority])
+  @@index([category])
+  @@index([createdAt])
+  @@map("contacts")
+}
